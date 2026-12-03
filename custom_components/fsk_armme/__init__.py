@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 import logging
 
 from pyfskelec.exceptions import ArmMEAuthError, ArmMERequestError
+import requests
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -30,16 +32,24 @@ from .coordinator import ArmmeDataUpdateCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 
+@dataclass
+class ArmmeRuntimeData:
+    """Runtime data stored on the ArmME config entry."""
+
+    api: ArmmeApi
+    coordinator: ArmmeDataUpdateCoordinator
+
+
+ArmmeConfigEntry = ConfigEntry[ArmmeRuntimeData]
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the ArmME integration (YAML not supported)."""
-    hass.data.setdefault(DOMAIN, {})
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> bool:
     """Set up ArmME from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
-
     data = entry.data
 
     api = ArmmeApi(
@@ -53,8 +63,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await api.async_initialize()
     except ArmMEAuthError as err:
+        await api.async_shutdown()
         raise ConfigEntryAuthFailed(err) from err
-    except ArmMERequestError as err:
+    except (ArmMERequestError, requests.RequestException) as err:
+        await api.async_shutdown()
         raise ConfigEntryNotReady(err) from err
 
     coordinator = ArmmeDataUpdateCoordinator(
@@ -62,36 +74,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         api=api,
         partition=_get_partition(entry),
         update_interval=_get_update_interval(entry),
+        config_entry=entry,
     )
 
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryAuthFailed:
+        await api.async_shutdown()
         raise
     except Exception as err:  # pylint: disable=broad-except
+        await api.async_shutdown()
         raise ConfigEntryNotReady(err) from err
 
-    hass.data[DOMAIN][entry.entry_id] = {
-        "api": api,
-        "coordinator": coordinator,
-    }
+    entry.runtime_data = ArmmeRuntimeData(
+        api=api,
+        coordinator=coordinator,
+    )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> bool:
     """Unload an ArmME config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not unload_ok:
         return False
 
-    data = hass.data[DOMAIN].pop(entry.entry_id, None)
-    if data:
-        api: ArmmeApi = data["api"]
-        await api.async_shutdown()
-
+    await entry.runtime_data.api.async_shutdown()
     return True
 
 

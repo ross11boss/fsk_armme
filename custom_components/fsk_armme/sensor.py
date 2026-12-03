@@ -12,26 +12,25 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfElectricPotential
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import ArmmeConfigEntry
 from .api import ArmmeApi, ArmmeSystemState
-from .const import DOMAIN
 from .coordinator import ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: ArmmeConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up ArmME sensors for a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: ArmmeDataUpdateCoordinator = data["coordinator"]
-    api: ArmmeApi = data["api"]
+    runtime_data = entry.runtime_data
+    coordinator: ArmmeDataUpdateCoordinator = runtime_data.coordinator
+    api: ArmmeApi = runtime_data.api
 
     entities: list[SensorEntity] = [
         ArmmeSensor(coordinator=coordinator, api=api, description=description)
@@ -45,9 +44,11 @@ async def async_setup_entry(
 class ArmmeSensorEntityDescription(SensorEntityDescription):
     """Describe ArmME sensor metadata and extraction logic."""
 
-    value_extractor: Callable[[ArmmeSystemState], Any | None]
+    value_extractor: Callable[[ArmmeSystemState], Any | None] | None = None
+    coordinator_value_extractor: Callable[[ArmmeDataUpdateCoordinator], Any | None] | None = None
     converter: Callable[[Any | None], Any | None] | None = None
     requires_value: bool = False
+    always_available: bool = False
 
 
 def _parse_voltage(raw: Any) -> float | None:
@@ -120,6 +121,22 @@ SENSOR_DESCRIPTIONS: tuple[ArmmeSensorEntityDescription, ...] = (
         value_extractor=lambda state: state.signal_sim2,
         converter=_normalize_signal,
     ),
+    ArmmeSensorEntityDescription(
+        key="consecutive_failures",
+        translation_key="consecutive_failures",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        coordinator_value_extractor=lambda coordinator: coordinator.consecutive_failures,
+        always_available=True,
+    ),
+    ArmmeSensorEntityDescription(
+        key="last_successful_poll",
+        translation_key="last_successful_poll",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        coordinator_value_extractor=lambda coordinator: coordinator.last_successful_update,
+        always_available=True,
+    ),
 )
 
 
@@ -145,14 +162,18 @@ class ArmmeSensor(ArmmeEntity, SensorEntity):
         self.entity_description: ArmmeSensorEntityDescription = description
 
     def _raw_value(self) -> Any | None:
-        data = cast(ArmmeSystemState | None, getattr(self.coordinator, "data", None))
-        if data is None:
+        if self.entity_description.coordinator_value_extractor is not None:
+            return self.entity_description.coordinator_value_extractor(self.coordinator)
+        data = cast("ArmmeSystemState | None", getattr(self.coordinator, "data", None))
+        if data is None or self.entity_description.value_extractor is None:
             return None
         return self.entity_description.value_extractor(data)
 
     @property
     def available(self) -> bool:
         """Return availability based on coordinator status and data presence."""
+        if self.entity_description.always_available:
+            return True
         if not super().available:
             return False
         if self.entity_description.requires_value and self._raw_value() is None:

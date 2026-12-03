@@ -1,69 +1,28 @@
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![Donate](https://img.shields.io/badge/donate-Coffee-yellow.svg)](https://www.buymeacoffee.com/renierm)
-# ArmME Home Assistant Integration
+# ArmME (FSK) for Home Assistant
 
-Monitor and control your ArmME (MiFalcon) alarm panel directly from Home Assistant. This custom integration wraps the latest `pyfskelec` API client to surface partitions, zones, COM diagnostics, and bypass controls as native entities.
+Custom Home Assistant integration for **FSK Electronics ArmME** alarm panels (based on [RenierM26/fsk_armme](https://github.com/RenierM26/fsk_armme) with extensive reliability, responsiveness, and diagnostics improvements).
 
-## Features
-
-- Config flow with credential validation, device discovery, and options flow
-- Alarm control panel entity for each ArmME partition with away/stay/disarm actions
-- Zone sensors, SIM signal strength, COM firmware/voltage diagnostics
-- Per-zone bypass switches and partition AC failure binary sensors
-- Cloud polling via the unofficial ArmME mobile API (pyfskelec)
+## Key Improvements
+- **Resilient networking & retries:** 30s request timeout, automatic HTTP socket pool reset on timeouts/network errors, retries with 1.5s backoff (with `start_session` inside the retry loop), 3-poll transient failure tolerance, and outage polling backoff (2m) with automatic recovery.
+- **Automatic token-expiry recovery:** Automatically falls back to `login_password()` whenever `refresh()` fails with `ArmMEAuthError` (e.g. 7-day refresh token expiry) before raising `ConfigEntryAuthFailed`.
+- **Non-blocking shutdown & lock timeouts:** 6s timeout on `close_connection()`, 15s lock acquisition timeout, and non-blocking `async_shutdown()` so a stuck command cannot freeze polling or prevent Home Assistant from reloading the integration.
+- **Command priority & single-session refresh:** User commands (Arm/Disarm/Zone Bypass) take priority over background polls and fetch updated state inside the same open session.
+- **Diagnostics & health entities:** Downloadable redacted diagnostics (`diagnostics.py`), zone `bypassed` attributes, communicator I/O binary sensors, and always-available `consecutive_failures` / `last_successful_poll` diagnostic sensors.
 
 ## Installation
 
-### HACS (recommended)
+### Via HACS (Custom Repository)
+1. In Home Assistant, open **HACS → Integrations**.
+2. Click the three-dot menu (**⋮**) in the top right → **Custom repositories**.
+3. Add your GitHub repository URL and select category **Integration**.
+4. Search for **ArmME**, click **Download**, and **Restart Home Assistant**.
 
-1. In Home Assistant, open **HACS → Integrations → ⋮ → Custom repositories**
-2. Add `https://github.com/RenierM26/fsk_armme` as a **Integration**
-3. Search for **ArmME** in HACS and install
-4. Restart Home Assistant
+### Manual Installation
+1. Copy `custom_components/fsk_armme` into `<HA_CONFIG>/custom_components/fsk_armme`.
+2. **Restart Home Assistant**.
+3. Go to **Settings → Devices & Services → Add Integration → ArmME**.
 
-### Manual
-
-1. Copy the `custom_components/fsk_armme` directory into your Home Assistant `config/custom_components` folder
-2. Restart Home Assistant
-
-## Configuration
-
-1. Navigate to **Settings → Devices & Services → Add Integration**
-2. Search for **ArmME** and follow the setup wizard
-   - Enter your ArmME credentials
-   - Pick the panel to manage and provide the panel code
-3. (Optional) Adjust polling interval or partition via the integration options menu
-
-## Entities Provided
-
-- `alarm_control_panel.*` — one per partition (away/stay/disarm)
-- `switch.*_bypass` — toggle bypass state per zone
-- `binary_sensor.*_ac_failure` — partition AC failure indicator
-- `binary_sensor.zone_*` — live zone activity
-- `sensor.*` — COM voltage, firmware, SIM signal metrics
-
-## Troubleshooting
-
-- Enable debug logging for the underlying client by adding to `configuration.yaml`:
-  ```yaml
-  logger:
-    default: info
-    logs:
-      custom_components.fsk_armme: debug
-      pyfskelec: debug
-  ```
-- Reauthenticate if prompted via the integration's **Reconfigure** flow
-- For issues, open a ticket on the GitHub repository with debug logs
-
-## Contributing
-
-Pull requests, feature suggestions, and bug reports are welcome. Please run `ruff` and `mypy` before submitting changes:
+## Running Tests
 ```bash
-ruff check .
-mypy config/custom_components/fsk_armme
+python3 -m unittest discover -s tests -v
 ```
-
-## License
-
-Released under the GPL-3.0 license. See [LICENSE](LICENSE) for details.
-

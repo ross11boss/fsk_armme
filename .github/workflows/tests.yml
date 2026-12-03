@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile integration modules
+        run: python -m py_compile custom_components/fsk_armme/*.py
+      - name: Validate JSON files
+        run: |
+          python -c "
+          import json
+          for p in [
+              'hacs.json',
+              'custom_components/fsk_armme/manifest.json',
+              'custom_components/fsk_armme/strings.json',
+              'custom_components/fsk_armme/translations/en.json',
+          ]:
+              with open(p, encoding='utf-8') as f:
+                  json.load(f)
+          print('All JSON files valid')
+          "
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v

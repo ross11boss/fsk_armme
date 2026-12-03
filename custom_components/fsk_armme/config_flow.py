@@ -8,12 +8,14 @@ from typing import Any
 from pyfskelec.client import ArmMEClient
 from pyfskelec.exceptions import ArmMEAuthError, ArmMERequestError
 from pyfskelec.models import DeviceSummary
+import requests
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 
+from .api import is_auth_failure
 from .const import (
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
@@ -22,6 +24,7 @@ from .const import (
     CONF_PARTITION,
     CONF_UPDATE_INTERVAL,
     DEFAULT_PARTITION,
+    DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
@@ -212,9 +215,21 @@ class ArmmeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Login in an executor and return the authenticated client + devices."""
 
         def _login() -> tuple[ArmMEClient, list[DeviceSummary]]:
-            client = ArmMEClient()
-            client.login_password(username, password)
-            devices = client.list_devices()
+            client = ArmMEClient(timeout=DEFAULT_REQUEST_TIMEOUT)
+            try:
+                client.login_password(username, password)
+                devices = client.list_devices()
+            except ArmMEAuthError:
+                client.s.close()
+                raise
+            except ArmMERequestError as err:
+                client.s.close()
+                if is_auth_failure(err) or "-> 400:" in str(err):
+                    raise ArmMEAuthError(str(err)) from err
+                raise
+            except requests.RequestException as err:
+                client.s.close()
+                raise ArmMERequestError(str(err)) from err
             return client, devices
 
         return await self.hass.async_add_executor_job(_login)
@@ -224,15 +239,11 @@ class ArmmeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         config_entry: ConfigEntry,
     ) -> OptionsFlow:
         """Return the options flow handler."""
-        return ArmmeOptionsFlow(config_entry)
+        return ArmmeOptionsFlow()
 
 
 class ArmmeOptionsFlow(config_entries.OptionsFlow):
     """Handle options for the ArmME integration."""
-
-    def __init__(self, entry: ConfigEntry) -> None:
-        """Initialise the options flow."""
-        self._entry = entry
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -241,13 +252,13 @@ class ArmmeOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
 
         current_partition = int(
-            self._entry.options.get(
+            self.config_entry.options.get(
                 CONF_PARTITION,
-                self._entry.data.get(CONF_PARTITION, DEFAULT_PARTITION),
+                self.config_entry.data.get(CONF_PARTITION, DEFAULT_PARTITION),
             )
         )
         current_interval = int(
-            self._entry.options.get(
+            self.config_entry.options.get(
                 CONF_UPDATE_INTERVAL, _default_update_interval_seconds()
             )
         )

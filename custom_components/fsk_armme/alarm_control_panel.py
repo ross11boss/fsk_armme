@@ -8,6 +8,7 @@ from typing import Any
 
 from pyfskelec.exceptions import ArmMEAuthError, ArmMERequestError
 from pyfskelec.models import PartitionStatus
+import requests
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
@@ -15,13 +16,12 @@ from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelState,
     CodeFormat,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import ArmmeConfigEntry
 from .api import ArmmeApi, ArmmeOperationError
-from .const import DOMAIN
 from .coordinator import ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity
 
@@ -30,27 +30,21 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: ArmmeConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up ArmME alarm control panel entities from a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: ArmmeDataUpdateCoordinator = data["coordinator"]
-    api: ArmmeApi = data["api"]
+    runtime_data = entry.runtime_data
+    coordinator: ArmmeDataUpdateCoordinator = runtime_data.coordinator
+    api: ArmmeApi = runtime_data.api
 
     partition_names = api.properties.names.partition_names or {}
     if coordinator.data and coordinator.data.partitions:
         partition_numbers = list(range(1, len(coordinator.data.partitions) + 1))
     else:
-        partition_numbers = sorted(
-            {
-                int(key)
-                for key in partition_names
-                if isinstance(key, str) and key.isdigit()
-            }
+        partition_numbers = api.get_fallback_partition_numbers(
+            default_partition=coordinator.partition
         )
-        if not partition_numbers:
-            partition_numbers = [coordinator.partition]
 
     entities: list[ArmmeAlarmControlPanel] = []
     for number in partition_numbers:
@@ -113,7 +107,7 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     def _partition_status(self) -> PartitionStatus | None:
         """Return cached partition status."""
         data = self.coordinator.data
-        if not data.partitions:
+        if not data or not data.partitions:
             return None
         index = self._partition - 1
         if index < 0 or index >= len(data.partitions):
@@ -155,17 +149,24 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
 
     async def _async_execute(
         self,
-        command: Callable[..., Awaitable[None]],
+        command: Callable[..., Awaitable[Any]],
         **kwargs: Any,
     ) -> None:
         """Execute an ArmME command and refresh the coordinator."""
         try:
-            await command(**kwargs)
+            state = await command(
+                refresh_partition=self.coordinator.partition,
+                **kwargs,
+            )
         except ArmMEAuthError as err:
+            self.coordinator.async_trigger_reauth()
             raise HomeAssistantError("Authentication failed with ArmME API") from err
         except ArmmeOperationError as err:
             raise HomeAssistantError(err.result.message or str(err)) from err
-        except ArmMERequestError as err:
+        except (ArmMERequestError, requests.RequestException) as err:
             raise HomeAssistantError(str(err)) from err
 
-        await self.coordinator.async_request_refresh()
+        if state is not None:
+            self.coordinator.async_apply_state(state)
+        else:
+            await self.coordinator.async_request_refresh()

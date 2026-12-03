@@ -66,6 +66,12 @@
       },
       "signal_sim2": {
         "name": "SIM 2 signal"
+      },
+      "consecutive_failures": {
+        "name": "Consecutive poll failures"
+      },
+      "last_successful_poll": {
+        "name": "Last successful poll"
       }
     },
     "switch": {
